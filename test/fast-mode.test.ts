@@ -95,6 +95,23 @@ describe("GPT Fast mode status", () => {
     );
   });
 
+  it.each(["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra",
+    "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"])(
+    "enables the %s healthcare Fast configuration only on the API provider", async (base) => {
+      const id = `${base}-healthcare`;
+      const payload = { model: id };
+      const harness = createHarness({ model: { provider: "openai", id } });
+      gptFastModeStatus(harness.pi);
+      await handler(harness.command("fast").handler)("", harness.ctx);
+      await expect(harness.fire("before_provider_request", { payload })).resolves.toEqual([
+        { ...payload, service_tier: "priority" },
+      ]);
+      harness.ctx.model = { ...harness.ctx.model!, provider: "openai-codex" };
+      await harness.fire("model_select");
+      await expect(harness.fire("before_provider_request", { payload })).resolves.toEqual([undefined]);
+    },
+  );
+
   it.each(["openai", "openai-codex"])("supports gpt-6-astra on %s", async (provider) => {
     const harness = createHarness({ model: { provider, id: "gpt-6-astra" } });
     gptFastModeStatus(harness.pi);
@@ -119,7 +136,7 @@ describe("GPT Fast mode status", () => {
   });
 
   it.each(["openai", "openai-codex"].flatMap((provider) =>
-    ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+    ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra",
       "gpt-6-sol", "gpt-6-luna", "gpt-5.3-codex",
       "gpt-5.2", "gpt-5.1", "gpt-5",
       "gpt-5-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o",
@@ -201,7 +218,7 @@ describe("GPT Fast mode status", () => {
     { provider: "openai", id: "gpt-4.1" },
     { provider: "openai-codex", id: "gpt-5.6" },
     ...["openai", "openai-codex"].flatMap((provider) =>
-      ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"].map((id) => ({ provider, id }))),
+      ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"].map((id) => ({ provider, id }))),
     { provider: "anthropic", id: "gpt-6-astra" },
     undefined,
   ])("leaves unsupported Flex requests unchanged for %j", async (model) => {
@@ -274,6 +291,8 @@ describe("GPT Fast mode status", () => {
   });
 
   it.each([
+    { provider: "openai", id: "gpt-6.3-astra" },
+    { provider: "openai-codex", id: "gpt-6.3-astra" },
     { provider: "openai", id: "gpt-6-sol" },
     { provider: "openai-codex", id: "gpt-6-luna" },
     { provider: "anthropic", id: "gpt-6-astra" },
@@ -291,7 +310,8 @@ describe("GPT Fast mode status", () => {
     })).resolves.toEqual([undefined]);
   });
 
-  it.each(["gpt-6-future", "gpt-5.4-pro", "text-embedding-3-small", "ft:gpt-6-astra:custom"])(
+  it.each(["gpt-6-future", "gpt-6.3-astra-law", "gpt-6-sol-healthcare", "gpt-5.4-pro",
+    "text-embedding-3-small", "ft:gpt-6-astra:custom"])(
     "does not opt unsupported model %s into Fast mode", async (id) => {
       const harness = createHarness({ model: { provider: "openai", id } });
       gptFastModeStatus(harness.pi);

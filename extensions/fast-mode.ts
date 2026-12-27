@@ -9,6 +9,7 @@ import type {
 // Explicit support from OpenAI's Fast pricing tables (general and specialized models).
 // https://developers.openai.com/api/docs/pricing — retain the existing gpt-5.6 alias.
 const SUPPORTED_MODELS = new Set([
+  "gpt-6.3-astra",
   "gpt-6.2-sol",
   "gpt-6.2-astra",
   "gpt-6-astra",
@@ -36,6 +37,16 @@ const SUPPORTED_MODELS = new Set([
   "gpt-4o-mini",
   "o3",
   "o4-mini",
+]);
+// The API lists these configurations separately. Codex does not advertise them.
+const API_FAST_MODELS = new Set([
+  "gpt-6.3-astra-healthcare",
+  "gpt-6.2-astra-healthcare",
+  "gpt-6.2-sol-healthcare",
+  "gpt-6.1-sol-healthcare",
+  "gpt-6.1-terra-healthcare",
+  "gpt-6-astra-healthcare",
+  "gpt-6-luna-healthcare",
 ]);
 const ULTRAFAST_MODELS = new Set([
   "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-astra", "gpt-6.1-sol", "gpt-5.6-sol",
@@ -72,6 +83,7 @@ const RESERVED_SHORTCUTS = new Set(["ctrl+m", "enter", "return"]);
 
 type SpeedMode = "fast" | "ultrafast" | "flex";
 const SERVICE_TIERS = { fast: "priority", ultrafast: "ultrafast", flex: "flex" } as const;
+const CODEX_ROUTING_HINT = "x-codex-routing-hint";
 type PiModel = { provider?: string; id?: string };
 type JsonObject = Record<string, unknown>;
 
@@ -89,14 +101,11 @@ function modelKey(model: PiModel): string {
 }
 
 function isSupportedModel(model: PiModel | undefined, mode: SpeedMode): boolean {
-  const models = mode === "ultrafast"
-    ? ULTRAFAST_MODELS
-    : mode === "flex" ? FLEX_MODELS : SUPPORTED_MODELS;
-  return Boolean(
-    (model?.provider === "openai" || model?.provider === "openai-codex") &&
-      model.id &&
-      models.has(model.id),
-  );
+  if (!model?.id || (model.provider !== "openai" && model.provider !== "openai-codex")) return false;
+  if (mode === "ultrafast") return ULTRAFAST_MODELS.has(model.id);
+  if (mode === "flex") return FLEX_MODELS.has(model.id);
+  return SUPPORTED_MODELS.has(model.id) ||
+    (model.provider === "openai" && API_FAST_MODELS.has(model.id));
 }
 
 function expandHome(input: string, home: string): string {
@@ -163,9 +172,9 @@ export default function gptFastModeStatus(pi: ExtensionAPI): void {
   let mode: SpeedMode | undefined = loadDefaultEnabled() ? "fast" : undefined;
   let lastRequest: { model: string; mode: SpeedMode; tier?: string } | undefined;
 
-  function reportedTier(ctx: ExtensionContext): string | undefined {
+  function matchingRequest(ctx: ExtensionContext) {
     return ctx.model && lastRequest?.model === modelKey(ctx.model) && lastRequest.mode === mode
-      ? lastRequest.tier : undefined;
+      ? lastRequest : undefined;
   }
 
   function updateStatus(ctx: ExtensionContext): void {
@@ -175,7 +184,7 @@ export default function gptFastModeStatus(pi: ExtensionAPI): void {
     }
     // Codex OAuth response tiers are not an authoritative routing confirmation.
     // https://github.com/openai/codex/issues/14204#issuecomment-4033184620
-    const tier = ctx.model?.provider === "openai-codex" ? undefined : reportedTier(ctx);
+    const tier = ctx.model?.provider === "openai-codex" ? undefined : matchingRequest(ctx)?.tier;
     const suffix = !isSupportedModel(ctx.model, mode) ? " (unsupported)"
       : !tier || tier === SERVICE_TIERS[mode] || (mode === "fast" && tier === "fast")
         ? "" : ` → ${tier}`;
@@ -209,11 +218,23 @@ export default function gptFastModeStatus(pi: ExtensionAPI): void {
     handler: async (args, ctx) => {
       if (args.trim().toLowerCase() === "status") {
         const model = ctx.model ? modelKey(ctx.model) : "unknown model";
-        const tier = reportedTier(ctx);
-        const note = ctx.model?.provider === "openai-codex" && tier
-          ? " Codex response metadata does not confirm the applied tier." : "";
-        ctx.ui.notify(`Model: ${model}. Requested service_tier: ${mode ? SERVICE_TIERS[mode] : "off"}. ` +
-          `Last reported service_tier: ${tier ?? "unconfirmed"}.${note}`);
+        const request = matchingRequest(ctx);
+        let status = "Requested service_tier: off.";
+        if (request) {
+          status = `Requested service_tier: ${SERVICE_TIERS[request.mode]}.`;
+        } else if (mode) {
+          status = isSupportedModel(ctx.model, mode)
+            ? `${modeLabel(mode)} selected. No matching request yet.`
+            : `${modeLabel(mode)} unsupported. No service_tier added.`;
+        }
+        let note = "";
+        if (ctx.model?.provider === "openai-codex" && request?.tier) {
+          note = request.mode === "fast" && request.tier === "default"
+            ? " Codex can report default even when Fast is active."
+            : " Codex response metadata does not confirm the applied tier.";
+        }
+        ctx.ui.notify(`Model: ${model}. ${status} ` +
+          `Last reported service_tier: ${request?.tier ?? "unconfirmed"}.${note}`);
         return;
       }
       toggle(ctx, "fast");
@@ -251,6 +272,18 @@ export default function gptFastModeStatus(pi: ExtensionAPI): void {
     ctx.ui.setStatus(STATUS_KEY, undefined);
   });
 
+  // Match the Codex client's HTTP and WebSocket handshake hint. The per-turn
+  // payload below is still necessary on reused sockets. https://github.com/openai/codex/pull/37345
+  pi.on("before_provider_headers", (event, ctx) => {
+    const model = ctx.model;
+    if (mode !== "fast" || model?.provider !== "openai-codex" ||
+        model.api !== "openai-codex-responses" || !isSupportedModel(model, mode) ||
+        !/^https:\/\/chatgpt\.com\/backend-api(?:\/codex(?:\/responses)?)?\/?$/.test(model.baseUrl) ||
+        !ctx.modelRegistry.isUsingOAuth(model)) return;
+    if (Object.keys(event.headers).some((key) => key.toLowerCase() === CODEX_ROUTING_HINT)) return;
+    event.headers[CODEX_ROUTING_HINT] = `model=${model.id};tier=${SERVICE_TIERS.fast}`;
+  });
+
   pi.on("before_provider_request", (event, ctx) => {
     if (!mode || !isSupportedModel(ctx.model, mode)) return undefined;
     if (!event.payload || typeof event.payload !== "object") return undefined;
@@ -274,7 +307,9 @@ export default function gptFastModeStatus(pi: ExtensionAPI): void {
         lastRequest.model !== modelKey({ provider: event.provider, id: event.model }) ||
         lastRequest.model !== (ctx.model && modelKey(ctx.model))) return;
     const data = asObject(event.data);
-    if (data?.type !== "response.completed") return;
+    // Pi exposes these Codex terminal events before normalizing them to response.completed.
+    if (data?.type !== "response.completed" && !(event.provider === "openai-codex" &&
+        (data?.type === "response.done" || data?.type === "response.incomplete"))) return;
     const tier = asObject(data.response)?.service_tier;
     // Display only known tier names, never arbitrary server strings in the terminal.
     if (typeof tier !== "string" ||
