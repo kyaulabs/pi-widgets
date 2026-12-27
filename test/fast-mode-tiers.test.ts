@@ -42,6 +42,82 @@ describe("GPT service-tier confirmation", () => {
     else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
   });
 
+  const codex = {
+    ...MODEL, id: "gpt-6.3-astra", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api",
+  };
+
+  function codexHarness(overrides = {}, oauth = true) {
+    const harness = createHarness({ model: { ...codex, ...overrides } });
+    Object.assign(harness.ctx, { modelRegistry: { isUsingOAuth: () => oauth } });
+    gptFastModeStatus(harness.pi);
+    return harness;
+  }
+
+  it("pairs the Codex Fast routing hint with priority and stops adding it when toggled off", async () => {
+    const harness = codexHarness();
+    const headers = { "x-other": "keep" };
+    await harness.fire("before_provider_headers", { headers });
+    expect(headers).toEqual({ "x-other": "keep" });
+    await command(harness, "fast");
+    await harness.fire("before_provider_headers", { headers });
+    expect(headers).toEqual({
+      "x-other": "keep", "x-codex-routing-hint": "model=gpt-6.3-astra;tier=priority",
+    });
+    await expect(harness.fire("before_provider_request", { payload: { model: codex.id } }))
+      .resolves.toEqual([{ model: codex.id, service_tier: "priority" }]);
+    await command(harness, "fast");
+    const next = {};
+    await harness.fire("before_provider_headers", { headers: next });
+    expect(next).toEqual({});
+  });
+
+  it.each([
+    { model: { provider: "openai" } }, { model: { id: "gpt-6-future" } },
+    { model: { api: "openai-responses" } }, { model: { baseUrl: "https://chatgpt.com.example.org/backend-api" } },
+    { model: {}, oauth: false }, { model: MODEL, mode: "ultrafast" }, { model: MODEL, mode: "flex" },
+    { model: {}, headers: { "X-Codex-Routing-Hint": "explicit" } },
+    { model: {}, headers: { "x-codex-routing-hint": null } },
+  ])("leaves unrelated or explicitly configured headers alone: %j", async (options) => {
+    const harness = codexHarness(options.model, options.oauth);
+    await command(harness, options.mode ?? "fast");
+    const headers = { ...options.headers };
+    await harness.fire("before_provider_headers", { headers });
+    expect(headers).toEqual(options.headers ?? {});
+  });
+
+  it("distinguishes selecting Fast from actually adding priority to a Codex payload", async () => {
+    const model = { ...MODEL, id: "gpt-6.3-astra" };
+    const harness = createHarness({ model });
+    gptFastModeStatus(harness.pi);
+    await command(harness, "fast");
+    await harness.fire("before_provider_request", { payload: { model: "other" } });
+    await command(harness, "fast", "status");
+    expect(harness.notify.mock.lastCall?.[0]).toContain("Fast selected. No matching request yet.");
+    const payload = { model: model.id, store: false, stream: true, input: [] };
+    await expect(harness.fire("before_provider_request", { payload })).resolves.toEqual([
+      { ...payload, service_tier: "priority" },
+    ]);
+    await command(harness, "fast", "status");
+    expect(harness.notify.mock.lastCall?.[0]).toContain("Requested service_tier: priority.");
+    await command(harness, "ultrafast");
+    await command(harness, "fast", "status");
+    expect(harness.notify.mock.lastCall?.[0]).toContain("Ultrafast unsupported. No service_tier added.");
+  });
+
+  it.each(["response.done", "response.incomplete"])("reads raw Codex %s metadata", async (type) => {
+    const harness = createHarness({ model: MODEL });
+    gptFastModeStatus(harness.pi);
+    await command(harness, "fast");
+    await request(harness);
+    await harness.fire("provider_stream_event", {
+      provider: MODEL.provider, model: MODEL.id,
+      data: { type, response: { service_tier: "default" } },
+    });
+    await command(harness, "fast", "status");
+    expect(harness.notify.mock.lastCall?.[0]).toContain("Last reported service_tier: default.");
+    expect(harness.setStatus).toHaveBeenLastCalledWith("gpt-fast-mode", FAST_REQUESTED);
+  });
+
   it.each(["priority", "fast"])("confirms the public API's %s Fast tier", async (tier) => {
     const harness = createHarness({ model: { ...MODEL, provider: "openai" } });
     gptFastModeStatus(harness.pi);
@@ -99,7 +175,9 @@ describe("GPT service-tier confirmation", () => {
     expect(harness.notify).toHaveBeenLastCalledWith(
       `Model: openai-codex/gpt-6.1-sol. Requested service_tier: ${mode === "fast" ? "priority" : mode}. ` +
       `Last reported service_tier: ${tier}. ` +
-      "Codex response metadata does not confirm the applied tier.",
+      (mode === "fast" && tier === "default"
+        ? "Codex can report default even when Fast is active."
+        : "Codex response metadata does not confirm the applied tier."),
     );
   });
 
@@ -183,7 +261,7 @@ describe("GPT service-tier confirmation", () => {
     );
     await command(harness, "fast", "status");
     expect(harness.notify).toHaveBeenLastCalledWith(
-      "Model: unknown model. Requested service_tier: priority. " +
+      "Model: unknown model. Fast unsupported. No service_tier added. " +
       "Last reported service_tier: unconfirmed.",
     );
     await command(harness, "fast");
@@ -214,7 +292,7 @@ describe("GPT service-tier confirmation", () => {
     );
     await command(harness, "fast", "status");
     expect(harness.notify).toHaveBeenLastCalledWith(
-      "Model: openai-codex/gpt-6.1-sol. Requested service_tier: ultrafast. " +
+      "Model: openai-codex/gpt-6.1-sol. Ultrafast selected. No matching request yet. " +
       "Last reported service_tier: unconfirmed.",
     );
   });
@@ -232,7 +310,7 @@ describe("GPT service-tier confirmation", () => {
     expect(harness.setStatus).toHaveBeenLastCalledWith("gpt-fast-mode", undefined);
     await command(harness, "fast", "status");
     expect(harness.notify).toHaveBeenLastCalledWith(
-      "Model: openai-codex/gpt-6.1-sol. Requested service_tier: priority. " +
+      "Model: openai-codex/gpt-6.1-sol. Fast selected. No matching request yet. " +
       "Last reported service_tier: unconfirmed.",
     );
     await harness.fire("session_start");

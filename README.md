@@ -64,12 +64,10 @@ loading duplicate widgets. Commands, settings keys, and shortcuts are unchanged.
 
 Fast mode is disabled by default. Run `/fast` or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> to toggle it for the current session. The footer shows ` Fast`.
 
-Fast mode supports `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`, and
-`gpt-5.3-codex` in addition to the existing supported models on both `openai`
-and `openai-codex`.
-
-When the selected model is supported, the extension sends the API-compatible
-`priority` value for Fast mode in the matching provider request:
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+(`gpt-6.3-astra`) supports Fast on `openai` and `openai-codex`, not Ultrafast
+or Flex. For [supported models](#supported-models), the extension adds
+`priority` to each matching request:
 
 ```json
 {
@@ -111,17 +109,24 @@ On the public `openai` API, if `response.completed` reports a different `service
 the footer shows, for example, `Fast → default`, and the extension warns. Matching or
 missing tier metadata leaves the mode label unchanged.
 
-On `openai-codex` (ChatGPT sign-in), the footer shows the mode label and does not warn
-about response-tier mismatches. OpenAI explains that
-[Codex response tiers do not reliably confirm Fast routing](https://github.com/openai/codex/issues/14204#issuecomment-4033184620):
-`default` does not mean Fast was ignored. `/fast status` preserves the raw reported
-value and notes that it does not confirm the applied tier. This applies to all three
-speed modes; the extension does not infer execution or billing from Codex metadata.
+On `openai-codex` with ChatGPT sign-in, Fast also sets the
+[Codex routing hint](https://github.com/openai/codex/pull/37345) on HTTP requests
+and new WebSocket connections to the Codex backend. For example:
+`x-codex-routing-hint: model=gpt-6.3-astra;tier=priority`. The widget preserves
+explicit routing headers. On a reused socket, each request still carries the
+selected tier in its payload.
+
+To check Fast, run `/fast`, send a message, then run `/fast status`. Before the
+first matching request, the command shows that Fast is selected but not yet
+requested. Afterward it shows the tier the widget added and the last reported tier.
+[Codex can report `default` even when Fast is active](https://github.com/openai/codex/issues/14204#issuecomment-4033184620).
+The footer keeps the selected mode without warning about a downgrade. Codex
+metadata alone does not establish speed or billing. Check your
+[plan and workspace access](https://developers.openai.com/codex/speed) if needed.
 
 Unsupported models show `Fast (unsupported)`, `Ultrafast (unsupported)`, or
-`Flex (unsupported)`. Run `/fast status` to inspect the selected model, requested tier,
-and last reported tier without toggling the mode. Requesting a tier alone does not
-establish a speed increase.
+`Flex (unsupported)`. `/fast status` then reports that the widget added no tier.
+Checking status never toggles the mode.
 
 Reasoning effort is a separate native Pi setting. In Pi 1.3 or newer, use
 `/thinking max` for the current session, or start with `pi --thinking max`.
@@ -137,15 +142,21 @@ reasoning effort.
 
 ### Supported models
 
-The extension enables Fast requests on `openai` and `openai-codex` for the models
-in OpenAI's [Fast pricing table](https://developers.openai.com/api/docs/pricing?latest-pricing=fast):
+The widget can request Fast for these model IDs on `openai` and `openai-codex`
+when the provider offers them:
 
-- `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`
+- `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`
 - `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`
 - `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`
-- `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.2`, `gpt-5.1`, `gpt-5`, `gpt-5-mini`
+- `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.3-codex`, `gpt-5.2`, `gpt-5.1`, `gpt-5`, `gpt-5-mini`
 - `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-4o`, `gpt-4o-2024-05-13`, `gpt-4o-mini`
 - `o3`, `o4-mini`
+
+On `openai` only, Fast also supports the configurations in OpenAI's
+[Fast pricing table](https://developers.openai.com/api/docs/pricing?latest-pricing=fast):
+`gpt-6.3-astra-healthcare`, `gpt-6.2-astra-healthcare`, `gpt-6.2-sol-healthcare`,
+`gpt-6.1-sol-healthcare`, `gpt-6.1-terra-healthcare`, `gpt-6-astra-healthcare`,
+and `gpt-6-luna-healthcare`.
 
 The existing `gpt-5.6` alias remains supported. Unlisted models are not enabled automatically.
 
